@@ -111,6 +111,28 @@ def infer_genre(title: str, default_genre: str) -> str:
     return default_genre
 
 
+def reflow_paragraphs(text: str) -> str:
+    """Merge spurious double-newline hard wraps while preserving real paragraph/turn breaks."""
+    parts = [p.strip() for p in re.split(r"\n{2,}", text) if p.strip()]
+    if not parts:
+        return ""
+
+    sentence_end = set(".?!\"'”’—):]")
+    merged: list[str] = [parts[0]]
+    for nxt in parts[1:]:
+        prev = merged[-1]
+        starts_lower = nxt[0].islower()
+        # Handle broken hyphenation across wrap: "con-\n\ntinued" -> "continued"
+        if prev.endswith("-") and len(prev) >= 2 and prev[-2].isalpha() and starts_lower:
+            merged[-1] = prev[:-1] + nxt
+        elif (prev[-1] not in sentence_end) or starts_lower:
+            merged[-1] = prev + " " + nxt
+        else:
+            merged.append(nxt)
+
+    return "\n\n".join(merged)
+
+
 def clean_book_text(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = unicodedata.normalize("NFC", text)
@@ -146,6 +168,7 @@ def clean_book_text(text: str) -> str:
         joined_paras.append(joined)
 
     out = "\n\n".join(joined_paras)
+    out = reflow_paragraphs(out)
     out = TRAILING_WS_RE.sub("\n", out)
     out = MULTI_BLANK_RE.sub("\n\n", out)
     return out.strip()

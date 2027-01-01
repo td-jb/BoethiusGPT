@@ -29,6 +29,8 @@ def main() -> None:
     parser.add_argument("--max-new-tokens", type=int, default=160)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
+    parser.add_argument("--min-p", type=float, default=0.05, help="min_p nucleus cutoff (0 disables)")
+    parser.add_argument("--repetition-penalty", type=float, default=1.1, help="Penalize repeated tokens (1.0 disables)")
     parser.add_argument("--num-samples", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="auto")
@@ -54,6 +56,8 @@ def main() -> None:
             max_new_tokens=args.max_new_tokens,
             temperature=args.temperature,
             top_k=args.top_k if args.top_k > 0 else None,
+            min_p=args.min_p,
+            repetition_penalty=args.repetition_penalty,
             eos_token_id=eot_id,
         )[0].tolist()
         if args.num_samples > 1:

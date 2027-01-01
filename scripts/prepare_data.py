@@ -36,7 +36,7 @@ import numpy as np
 from datasets import get_dataset_config_names, get_dataset_split_names, load_dataset
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-SPECIAL_TOKENS = ["<|endoftext|>", "<|src|>", "<|tgt|>", "<|pad|>"]
+SPECIAL_TOKENS = ["<|endoftext|>", "<|src|>", "<|tgt|>", "<|pad|>", "<|author|>", "<|genre|>", "<|text|>"]
 
 MONO_TEXT_CANDIDATES = ("text", "content", "body", "greek", "original", "passage", "document")
 SRC_CANDIDATES = ("original", "ancient", "src", "source_text", "greek", "latin", "grc", "lat", "source")
@@ -163,7 +163,8 @@ def main() -> None:
     parser.add_argument("--dataset", required=True, help="Hugging Face dataset repo id")
     parser.add_argument("--config", default=None, help="Dataset config/subset name")
     parser.add_argument("--split", default=None, help="Dataset split name (default: first available)")
-    parser.add_argument("--mode", choices=("mono", "aligned"), required=True)
+    parser.add_argument("--mode", choices=("mono", "aligned", "tagged"), required=True)
+    parser.add_argument("--data-files", default=None, help="Optional local file path(s) when --dataset json")
     parser.add_argument("--out-name", required=True, help="Subdirectory name under data/")
     parser.add_argument("--text-col", default=None, help="Text column name (mono mode)")
     parser.add_argument("--src-col", default=None, help="Source text column (aligned mode)")
@@ -216,7 +217,12 @@ def main() -> None:
             split = "train"
 
     print(f"Loading {args.dataset} (config={config!r}, split={split!r})...")
-    ds = load_dataset(args.dataset, config, split=split)
+    load_kwargs = {"split": split}
+    if args.data_files:
+        load_kwargs["data_files"] = args.data_files
+        ds = load_dataset(args.dataset, **load_kwargs)
+    else:
+        ds = load_dataset(args.dataset, config, **load_kwargs)
     columns = list(ds.column_names)
     print(f"Found {len(ds):,} rows; columns={columns}")
 
@@ -229,6 +235,9 @@ def main() -> None:
     if args.mode == "mono":
         text_col = pick_column(columns, args.text_col, MONO_TEXT_CANDIDATES, "text")
         print(f"Using text column: {text_col!r}")
+    elif args.mode == "tagged":
+        text_col = pick_column(columns, args.text_col, MONO_TEXT_CANDIDATES, "text")
+        print(f"Using tagged mode: text={text_col!r}, author='author', genre='genre'")
     else:
         src_col = pick_column(columns, args.src_col, SRC_CANDIDATES, "src")
         tgt_col = pick_column(columns, args.tgt_col, TGT_CANDIDATES, "tgt")
@@ -269,6 +278,18 @@ def main() -> None:
                 skipped += 1
                 continue
             docs_for_row = [doc]
+        elif args.mode == "tagged":
+            raw = row[text_col]
+            if not isinstance(raw, str):
+                skipped += 1
+                continue
+            body = clean_text(raw, drop_diacritics=args.strip_diacritics)
+            if len(body) < args.min_chars:
+                skipped += 1
+                continue
+            author = str(row.get("author") or "unknown").strip()
+            genre = str(row.get("genre") or "prose").strip()
+            docs_for_row = [f"<|author|>{author}<|genre|>{genre}<|text|>\n{body}"]
         else:
             raw_src = row[src_col]
             raw_tgt = row[tgt_col]

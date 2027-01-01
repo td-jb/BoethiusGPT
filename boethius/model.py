@@ -238,9 +238,11 @@ class GPT(nn.Module):
         max_new_tokens: int,
         temperature: float = 0.8,
         top_k: int | None = 40,
+        min_p: float = 0.0,
+        repetition_penalty: float = 1.0,
         eos_token_id: int | None = None,
     ) -> torch.Tensor:
-        """Simple autoregressive sampling (no KV-cache; plenty fast for tiny models)."""
+        """Simple autoregressive sampling with optional min_p and repetition penalty."""
         was_training = self.training
         self.eval()
         try:
@@ -248,6 +250,17 @@ class GPT(nn.Module):
                 idx_cond = idx[:, -self.config.seq_len :]
                 logits, _ = self(idx_cond)
                 logits = logits[:, -1, :].float()
+
+                if repetition_penalty != 1.0:
+                    # Penalize tokens already present in the context window
+                    for b in range(idx_cond.size(0)):
+                        seen = torch.unique(idx_cond[b])
+                        seen_logits = logits[b, seen]
+                        logits[b, seen] = torch.where(
+                            seen_logits < 0,
+                            seen_logits * repetition_penalty,
+                            seen_logits / repetition_penalty,
+                        )
 
                 if temperature <= 0.0:
                     next_tok = torch.argmax(logits, dim=-1, keepdim=True)
@@ -257,6 +270,10 @@ class GPT(nn.Module):
                         k = min(top_k, logits.size(-1))
                         v, _ = torch.topk(logits, k)
                         logits[logits < v[:, [-1]]] = float("-inf")
+                    if min_p > 0.0:
+                        probs_raw = F.softmax(logits, dim=-1)
+                        max_prob = probs_raw.max(dim=-1, keepdim=True).values
+                        logits[probs_raw < (min_p * max_prob)] = float("-inf")
                     probs = F.softmax(logits, dim=-1)
                     next_tok = torch.multinomial(probs, num_samples=1)
 

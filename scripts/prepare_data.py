@@ -39,12 +39,22 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 SPECIAL_TOKENS = ["<|endoftext|>", "<|src|>", "<|tgt|>", "<|pad|>"]
 
 MONO_TEXT_CANDIDATES = ("text", "content", "body", "greek", "original", "passage", "document")
-SRC_CANDIDATES = ("source", "src", "original", "ancient", "greek", "latin", "grc", "lat", "source_text")
+SRC_CANDIDATES = ("original", "ancient", "src", "source_text", "greek", "latin", "grc", "lat", "source")
 TGT_CANDIDATES = ("target", "tgt", "english", "translation", "en", "eng", "target_text", "translated")
 GROUP_CANDIDATES = ("author", "author_id", "eul_aid", "author_display_string", "work_id", "work", "title", "urn")
 
 MULTI_BLANK_RE = re.compile(r"\n{3,}")
 TRAILING_WS_RE = re.compile(r"[ \t]+\n")
+EULOGIKON_TEXT_RE = re.compile(r"^##\s+Text\s*$", re.MULTILINE)
+MD_HEADING_RE = re.compile(r"^#{1,6}\s+.*$")
+
+
+def extract_eulogikon_body(text: str) -> str:
+    """Keep only the Ancient Greek body after '## Text' and drop markdown heading lines."""
+    match = EULOGIKON_TEXT_RE.search(text)
+    body = text[match.end() :] if match else text
+    lines = [line for line in body.splitlines() if not MD_HEADING_RE.match(line.strip())]
+    return "\n".join(lines)
 
 
 def strip_diacritics(text: str) -> str:
@@ -54,8 +64,10 @@ def strip_diacritics(text: str) -> str:
     return unicodedata.normalize("NFC", stripped)
 
 
-def clean_text(text: str, drop_diacritics: bool = False) -> str:
+def clean_text(text: str, drop_diacritics: bool = False, eulogikon_cleanup: bool = False) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if eulogikon_cleanup:
+        text = extract_eulogikon_body(text)
     text = unicodedata.normalize("NFC", text)
     if drop_diacritics:
         text = strip_diacritics(text)
@@ -169,6 +181,17 @@ def main() -> None:
     parser.add_argument("--tokenizer-sample", type=int, default=None, help="Cap docs used to fit BPE")
     parser.add_argument("--strip-diacritics", action="store_true", help="Strip combining accents/breathings")
     parser.add_argument(
+        "--filter-lang",
+        default=None,
+        help="Optional case-insensitive filter on the dataset's 'language' column (e.g. 'greek' or 'latin')",
+    )
+    parser.add_argument(
+        "--eulogikon-cleanup",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="Strip YAML frontmatter, English intro before '## Text', and ### passage headers",
+    )
+    parser.add_argument(
         "--include-reverse",
         action="store_true",
         help="In aligned mode, also add reversed (<|src|> tgt <|tgt|> src) pairs for bidirectional training",
@@ -211,6 +234,19 @@ def main() -> None:
         tgt_col = pick_column(columns, args.tgt_col, TGT_CANDIDATES, "tgt")
         print(f"Using aligned columns: src={src_col!r}, tgt={tgt_col!r}")
 
+    if args.eulogikon_cleanup == "auto":
+        use_eulogikon_cleanup = "eulogikon" in args.dataset.lower()
+    else:
+        use_eulogikon_cleanup = args.eulogikon_cleanup == "on"
+    if use_eulogikon_cleanup:
+        print("Eulogikon cleanup enabled (stripping frontmatter, intro before '## Text', and markdown headings)")
+
+    if args.filter_lang and "language" not in columns:
+        raise ValueError(f"--filter-lang specified, but no 'language' column in {columns}")
+    filter_lang = args.filter_lang.lower() if args.filter_lang else None
+    if filter_lang:
+        print(f"Filtering rows to language == {filter_lang!r}")
+
     train_docs: list[str] = []
     val_docs: list[str] = []
     skipped = 0
@@ -219,12 +255,16 @@ def main() -> None:
         if args.max_docs is not None and idx >= args.max_docs:
             break
 
+        if filter_lang is not None and str(row.get("language", "")).lower() != filter_lang:
+            skipped += 1
+            continue
+
         if args.mode == "mono":
             raw = row[text_col]
             if not isinstance(raw, str):
                 skipped += 1
                 continue
-            doc = clean_text(raw, drop_diacritics=args.strip_diacritics)
+            doc = clean_text(raw, drop_diacritics=args.strip_diacritics, eulogikon_cleanup=use_eulogikon_cleanup)
             if len(doc) < args.min_chars:
                 skipped += 1
                 continue
